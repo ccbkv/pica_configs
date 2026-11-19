@@ -48,6 +48,36 @@
         "version": "1.0.6"
     },
     {
+        "name": "MangaDex",
+        "fileName": "manga_dex.js",
+        "key": "manga_dex",
+        "version": "1.2.0"
+    }, 
+    {
+        "name": "カドコミ",
+        "fileName": "comic_walker.js",
+        "key": "comic_walker",
+        "version": "1.1.0"
+    }, 
+    {
+        "name": "Rawkuma",
+        "fileName": "rawkuma.js",
+        "key": "rawkuma",
+        "version": "1.1.0"
+    }, 
+    {
+        "name": "Pixiv 同人图",
+        "fileName": "pixiv.js",
+        "key": "pixiv",
+        "version": "1.0.1"
+    }, 
+    {
+        "name": "HentaiFox 系列",
+        "fileName": "hentaifox.js",
+        "key": "hentaifox",
+        "version": "1.0.0"
+    },                                                        
+    {
         "name": "爱看漫",
         "fileName": "ikmmh.js",
         "key": "ikmmh",
