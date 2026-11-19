@@ -48,11 +48,23 @@
         "version": "1.0.6"
     },
     {
+        "name": "SoraRaw",
+        "fileName": "soraraw.js",
+        "key": "soraraw",
+        "version": "1.0.0"
+    }, 
+    {
+        "name": "MangaRaw",
+        "fileName": "mangaraw.js",
+        "key": "mangaraw",
+        "version": "1.0.0"
+    },
+    {
         "name": "MangaDex",
         "fileName": "manga_dex.js",
         "key": "manga_dex",
         "version": "1.2.0"
-    }, 
+    },          
     {
         "name": "カドコミ",
         "fileName": "comic_walker.js",
