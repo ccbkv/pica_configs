@@ -1,33 +1,76 @@
 class NoyAcgSource extends ComicSource {
     name = "NoyAcg"
     key = "noyacg"
-    version = "1.0.0"
+    version = "1.2.0"
     minAppVersion = "3.1.0"
     url = "https://raw.githubusercontent.com/ccbkv/pica_configs/master/noyacg.js"
+
+    static defaultWebUrl = "https://noymanga.com"
+    static defaultImgUrl = "https://img.noymanga.com"
+    static defaultBucketUrl = "https://bucket.noymanga.com"
+
+    dailyCheckInInProgress = false
+
+    get webUrl() {
+        let raw = this.loadSetting("webDomain") || NoyAcgSource.defaultWebUrl;
+        raw = String(raw).trim();
+        if (!raw) return NoyAcgSource.defaultWebUrl;
+        if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+        return raw.replace(/\/+$/, "");
+    }
+
+    get imgUrl() {
+        let raw = this.loadSetting("imgDomain") || NoyAcgSource.defaultImgUrl;
+        raw = String(raw).trim();
+        if (!raw) return NoyAcgSource.defaultImgUrl;
+        if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+        return raw.replace(/\/+$/, "");
+    }
+
+    get bucketUrl() {
+        let raw = this.loadSetting("bucketDomain") || NoyAcgSource.defaultBucketUrl;
+        raw = String(raw).trim();
+        if (!raw) return NoyAcgSource.defaultBucketUrl;
+        if (!/^https?:\/\//i.test(raw)) raw = "https://" + raw;
+        return raw.replace(/\/+$/, "");
+    }
+
+    formatDate(timestamp) {
+        let d = new Date(timestamp * 1000);
+        let pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }
+
+    todayKey() {
+        let d = new Date();
+        let pad = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }
+
+    isOkStatus(status) {
+        return status === 200 || status === "ok" || status === "200";
+    }
 
     init() {
         Date.prototype.format = function () {
             let padLeft = function (str, length) {
                 str = str.toString();
-                if (str.length >= length) {
-                    return str;
-                }
-                for (let i = 0; i < length - str.length; i++) {
-                    str = "0" + str;
-                }
-                return str;
-            }
+                if (str.length >= length) return str;
+                return "0".repeat(length - str.length) + str;
+            };
             return `${padLeft(this.getFullYear(), 4)}-${padLeft(this.getMonth() + 1, 2)}-${padLeft(this.getDate(), 2)}`;
+        };
+        if (this.account) {
+            this.account.registerWebsite = `${this.webUrl}/#/reg`;
+        }
+        if (this.loadSetting("dailyCheckInTask") !== false && this.isLogged) {
+            setTimeout(() => {
+                this.dailyCheckIn(true).catch((e) => console.error(String(e)));
+            }, 1500);
         }
     }
 
-    parseComic = function (comic) {
-        let formatNum = function (num) {
-            if (num <= 999) {
-                return num.toString();
-            }
-            return (num / 1000).toFixed(2).toString() + "k";
-        }
+    parseComic = (comic) => {
         let title = `${comic.Bookname}`;
         if (comic.Len) {
             title = `[${comic.Len}P]${comic.Bookname}`;
@@ -35,80 +78,163 @@ class NoyAcgSource extends ComicSource {
         return {
             id: `${comic.Bid}#${comic.Len}`,
             title: title,
-            subTitle: comic.Author,
-            cover: `https://img.noy.asia/${comic.Bid}/1.webp`,
-            tags: (comic.Ptag || "").split(" "),
-            description: `${new Date(comic.Time * 1000).format()}`
-        }
-    };
+            subTitle: comic.Author || "",
+            cover: `${this.imgUrl}/${comic.Bid}/1.webp`,
+            tags: (comic.Ptag || "").split(" ").filter(Boolean),
+            description: this.formatDate(comic.Time || 0),
+        };
+    }
 
-    post = async function (url, data) {
+    post = async (path, data = "", options = {}) => {
+        let url = path.startsWith("http") ? path : `${this.webUrl}${path}`;
         let headers = {
-            "Content-Type": "application/x-www-form-urlencoded"
-        }
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Referer": `${this.webUrl}/`,
+            "Origin": this.webUrl,
+        };
         let res = await Network.post(url, headers, data);
-        if (res.status != 200) {
-            throw `Invalid status code: ${res.status}`
+        if (res.status !== 200) {
+            throw `Invalid status code: ${res.status}`;
         }
         let resp = JSON.parse(res.body);
-        if ("status" in resp && resp.status != 'ok') {
-            throw resp.status;
+        if (resp && typeof resp === "object" && !Array.isArray(resp) && "status" in resp) {
+            if (resp.status === "login") {
+                if (this.isLogged && !options.skipAuthError) {
+                    throw "Login expired";
+                }
+                throw "请先登录";
+            }
+            if (!this.isOkStatus(resp.status)) {
+                throw String(resp.status || resp.msg || "Request failed");
+            }
+        }
+        if (Array.isArray(resp) && resp.length === 1 && resp[0] === "login") {
+            if (this.isLogged && !options.skipAuthError) {
+                throw "Login expired";
+            }
+            throw "请先登录";
         }
         return resp;
     }
 
-    searchComic = async function ({ info, type, sort, page }) {
-        let data = await this.post("https://noy1.top/api/search_v2", `info=${info}&type=${type}&sort=${sort}&page=${page}`);
-        let maxPage = Math.ceil(data.len / 20);
-        return {
-            comics: data.Info.map(this.parseComic),
-            maxPage: maxPage
+    async dailyCheckIn(isTask = false) {
+        if (this.dailyCheckInInProgress) return;
+        this.dailyCheckInInProgress = true;
+        try {
+            let today = this.todayKey();
+            let lastCheckInDate = this.loadData("lastCheckInDate");
+            if (isTask && lastCheckInDate === today) {
+                return;
+            }
+            if (!this.isLogged) {
+                if (isTask) return;
+                let msg = "请先登录再签到";
+                UI.showMessage(msg);
+                throw msg;
+            }
+
+            let record = await this.post("/api/v4/signin/record", "");
+            let continuous = (record && typeof record.continuous === "number" && record.continuous > 0)
+                ? record.continuous
+                : 0;
+            if (record && record.today) {
+                this.saveData("lastCheckInDate", today);
+                let msg = continuous > 0
+                    ? `今日已签到（连续签到 ${continuous} 天）`
+                    : "今日已签到";
+                if (!isTask) {
+                    UI.showMessage(msg);
+                } else {
+                    console.log(`NoyAcg: ${msg}`);
+                }
+                return msg;
+            }
+
+            let signRes = await this.post("/api/v4/signin/sign", "");
+            let newContinuous = (signRes && typeof signRes.continuous === "number" && signRes.continuous > 0)
+                ? signRes.continuous
+                : continuous + 1;
+            this.saveData("lastCheckInDate", today);
+            let msg = `签到成功（连续签到 ${newContinuous} 天）`;
+            if (!isTask) {
+                UI.showMessage(msg);
+            } else {
+                console.log(`NoyAcg: ${msg}`);
+            }
+            return msg;
+        } catch (e) {
+            let msg = `签到失败: ${e}`;
+            if (!isTask) {
+                console.error(`NoyAcg ${msg}`);
+                throw msg;
+            }
+            console.error(`NoyAcg ${msg}`);
+        } finally {
+            this.dailyCheckInInProgress = false;
         }
     }
 
-    getThumbnails = function (comicId, length) {
+    searchComic = async ({ info, type, sort, page }) => {
+        let encodedInfo = encodeURIComponent(info || "");
+        let encodedType = encodeURIComponent(type || "de");
+        let encodedSort = encodeURIComponent(sort || "bid");
+        let data = await this.post(
+            "/api/search_v2",
+            `info=${encodedInfo}&type=${encodedType}&sort=${encodedSort}&page=${page}`
+        );
+        let list = Array.isArray(data.Info) ? data.Info : [];
+        let maxPage = Math.max(1, Math.ceil((data.len || 0) / 20));
+        return {
+            comics: list.map(this.parseComic),
+            maxPage: maxPage,
+        };
+    }
+
+    getThumbnails = (comicId, length) => {
         let images = [];
-        for (let i = 1; i <= parseInt(length); i++) {
-            images.push(`https://img.noy.asia/${comicId}/${i}.webp`);
+        let total = parseInt(length) || 0;
+        for (let i = 1; i <= total; i++) {
+            images.push(`${this.imgUrl}/${comicId}/${i}.webp`);
         }
         return images;
-    };
-
-    /// 账号
-    /// 设置为null禁用账号功能
-    account = {
-        /// 登录
-        /// 返回任意值表示登录成功
-        login: async (user, pass) => {
-            let data = await this.post('https://noy1.top/api/login', `user=${user}&pass=${pass}`)
-            const { status } = data;
-            if (status !== 'ok') {
-                throw 'Failed to login';
-            }
-            return 'ok';
-        },
-        // 退出登录时将会调用此函数
-        logout: () => {
-            Network.deleteCookies('https://noy1.top');
-        },
-        registerWebsite: "https://noy1.top/#/reg"
     }
+
+    account = {
+        login: async (user, pass) => {
+            let body = `user=${encodeURIComponent(user)}&pass=${encodeURIComponent(pass)}`;
+            let data = await this.post("/api/login", body, { skipAuthError: true });
+            if (!this.isOkStatus(data.status)) {
+                throw "Failed to login";
+            }
+            if (this.loadSetting("dailyCheckInTask") !== false) {
+                setTimeout(() => {
+                    this.dailyCheckIn(true).catch((e) => console.error(String(e)));
+                }, 500);
+            }
+            return "ok";
+        },
+        logout: () => {
+            Network.deleteCookies(this.webUrl);
+            Network.deleteCookies("https://noy1.top");
+        },
+        registerWebsite: "https://noymanga.com/#/reg",
+    }
+
     explore = [
         {
             title: "NoyAcg",
             type: "singlePageWithMultiPart",
             load: async () => {
-                let data = await this.post("https://noy1.top/api/home")
-                let comics = {}
+                let data = await this.post("/api/home", "");
+                let comics = {};
                 let size = 18;
-                comics["阅读榜"] = data["readDay"].slice(0, size).map(this.parseComic)
-                comics["收藏榜"] = data["favDay"].slice(0, size).map(this.parseComic)
-                // 高质量榜都是0P
-                comics["高质量榜"] = data["proportion"].slice(0, size).map(this.parseComic)
-                comics["收藏推荐"] = data["fs"].slice(0, size).map(this.parseComic)
+                comics["阅读榜"] = (data["readDay"] || []).slice(0, size).map(this.parseComic);
+                comics["收藏榜"] = (data["favDay"] || []).slice(0, size).map(this.parseComic);
+                comics["高质量榜"] = (data["proportion"] || []).slice(0, size).map(this.parseComic);
+                comics["收藏推荐"] = (data["fs"] || []).slice(0, size).map(this.parseComic);
                 return comics;
-            }
-        }
+            },
+        },
     ]
 
     category = {
@@ -119,8 +245,8 @@ class NoyAcgSource extends ComicSource {
                 type: "fixed",
                 categories: ["纯爱", "全彩", "NTR", "伪娘", "扶她", "姐妹", "后宫", "重口", "束缚", "性转换", "无修正", "单行本", "强奸", "萝莉", "东方", "原神", "舰C", "原创"],
                 itemType: "category",
-                categoryParams: ["純愛", "全彩", "NTR", "偽娘", "扶她", "姐妹", "多人運動", "重 口", "束縛", "性轉換", "無修正", "單行本", "強姦", "蘿莉", "東方Project", "原神", "艦隊Collection", "原創"]
-            }
+                categoryParams: ["純愛", "全彩", "NTR", "偽娘", "扶她", "姐妹", "多人運動", "重口", "束縛", "性轉換", "無修正", "單行本", "強姦", "蘿莉", "東方Project", "原神", "艦隊Collection", "原創"],
+            },
         ],
         enableRankingPage: false,
     }
@@ -129,206 +255,207 @@ class NoyAcgSource extends ComicSource {
         load: async (category, param, options, page) => {
             return await this.searchComic({
                 info: param,
-                type: 'tag',
-                sort: options[0],
-                page: page
-            })
+                type: "tag",
+                sort: (Array.isArray(options) && options[0]) ? options[0] : "bid",
+                page: page,
+            });
         },
         optionList: [
             {
                 options: [
                     "bid-时间排序",
                     "views-阅读量排序",
-                    "favorites-收藏排序"
+                    "favorites-收藏排序",
                 ],
                 notShowWhen: null,
-                showWhen: null
-            }
+                showWhen: null,
+            },
         ],
-        ranking: {
-            options: [
-                "day-日",
-                "week-周"
-            ],
-            load: async (option, page) => {
-
-            }
-        }
     }
 
-    /// 搜索
     search = {
         load: async (keyword, options, page) => {
             return await this.searchComic({
                 info: keyword,
-                type: options[0],
-                sort: options[1],
-                page: page
+                type: (Array.isArray(options) && options[0]) ? options[0] : "de",
+                sort: (Array.isArray(options) && options[1]) ? options[1] : "bid",
+                page: page,
             });
         },
-        // 提供选项
         optionList: [
             {
-                options: [
-                    "de-综合",
-                    "tag-标签",
-                    "author-作者"
-                ],
-                label: "搜索设置"
+                options: ["de-综合", "tag-标签", "author-作者"],
+                label: "搜索设置",
             },
             {
-                // 使用-分割, 左侧用于数据加载, 右侧显示给用户
                 options: [
                     "bid-时间排序",
                     "views-阅读量排序",
-                    "favorites-收藏排序"
+                    "favorites-收藏排序",
                 ],
-                // 标签
-                label: "排序"
-            }
-        ]
+                label: "排序",
+            },
+        ],
     }
 
-    /// 收藏
     favorites = {
-        /// 是否为多收藏夹
         multiFolder: false,
-        /// 添加或者删除收藏
         addOrDelFavorite: async (id, folderId, isAdding) => {
             let [comicId] = id.split("#");
-            let res = await Network.post("https://noy1.top/api/adfavorites", {
-                "Content-Type": "application/x-www-form-urlencoded"
-            }, `bid=${comicId}`)
-            let data = res.body;
-            if (data === 'ok') {
-                return 'ok';
+            let res = await Network.post(
+                `${this.webUrl}/api/adfavorites`,
+                {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Referer": `${this.webUrl}/`,
+                    "Origin": this.webUrl,
+                },
+                `bid=${encodeURIComponent(comicId)}`
+            );
+            if (res.status !== 200) {
+                throw `Invalid status code: ${res.status}`;
+            }
+            let data = (res.body || "").trim();
+            if (data === "ok") {
+                return "ok";
+            }
+            if (data === "login") {
+                throw this.isLogged ? "Login expired" : "请先登录";
+            }
+            let json = null;
+            try {
+                json = JSON.parse(data);
+            } catch (_) {}
+            if (json && typeof json === "object") {
+                if (this.isOkStatus(json.status)) return "ok";
+                if (json.status === "login") throw this.isLogged ? "Login expired" : "请先登录";
             }
             throw data;
         },
-        // 加载收藏夹, 仅当multiFolder为true时有效
-        // 当comicId不为null时, 需要同时返回包含该漫画的收藏夹
-        loadFolders: async (comicId) => {
-            /*
-            ```
-            let data = JSON.parse((await Network.get('...')).body)
-
-            let folders = {}
-
-            data.folders.forEach((f) => {
-                folders[f.id] = f.name
-            })
-
-            return {
-                // map<string, string> key为收藏夹id, value为收藏夹名称, id用于收藏夹相关内容的加载
-                folders: folders,
-                // string[]?, 包含comicId的收藏夹, 若comicId为空, 则此字段为空
-                favorited: data.favorited
-            }
-            ```
-            */
-        },
-        /// 加载漫画
+        loadFolders: async (comicId) => {},
         loadComics: async (page, folder) => {
-            let data = await this.post("https://noy1.top/api/favoriteslist_v2", `page=${page}`);
+            let data = await this.post("/api/favoriteslist_v2", `page=${page}`);
+            let list = Array.isArray(data.info) ? data.info : [];
             return {
-                comics: data.info.map(this.parseComic),
-                maxPage: Math.ceil(data.len / 20)
-            }
-        }
+                comics: list.map(this.parseComic),
+                maxPage: Math.max(1, Math.ceil((data.len || 0) / 20)),
+            };
+        },
     }
 
-    /// 单个漫画相关
     comic = {
-        // 加载漫画信息
         loadInfo: async (id) => {
-            let [comicId, length] = id.split("#");
-            let data = await this.post('https://noy1.top/api/getbookinfo', `bid=${comicId}`);
-            let comic = {
-                // string 标题
-                title: data.Bookname,
-                // string 封面url
-                cover: `https://img.noy.asia/${comicId}/m1.webp`,
-                // string
-                // description: `${data.Len}P`,
-                // Map<string, string[]> | object 标签
-                tags: {
-                    "作者": [data.Author],
-                    "角色": (data.Pname || "").split(" "),
-                    "标签": (data.Ptag || "").split(" "),
-                    "其他": (data.Otag || "").split(" "),
-                    "页数": [`${data.Len}P`],
-                    "日期": [new Date(data.Time * 1000).format()]
-                },
-                // Map<string, string>? | object, key为章节id, value为章节名称
-                // 注意: 为了保证章节顺序, 最好使用Map, 使用object不能保证顺序
-                chapters: {},
-                // bool 注意, 如果是多收藏式的网络收藏, 将此项设置为null, 从而可以在漫画详情页面, 对每个单独的收藏夹执行收藏或者取消收藏操作
-                isFavorite: data.F,
-                // thumbnails: this.getThumbnails(comicId, length)
-            };
-            return comic;
-        },
-        // 获取章节图片
-        loadEp: async (id, epId) => {
-            let [comicId, len] = id.split("#");
+            let [comicId] = id.split("#");
+            let data = await this.post(
+                "/api/getbookinfo",
+                `bid=${encodeURIComponent(comicId)}`
+            );
             return {
-                images: this.getThumbnails(comicId, len)
-            }
+                title: data.Bookname,
+                cover: `${this.imgUrl}/${comicId}/m1.webp`,
+                tags: {
+                    "作者": data.Author ? [data.Author] : [],
+                    "角色": (data.Pname || "").split(" ").filter(Boolean),
+                    "标签": (data.Ptag || "").split(" ").filter(Boolean),
+                    "其他": (data.Otag || "").split(" ").filter(Boolean),
+                    "页数": [`${data.Len}P`],
+                    "日期": [this.formatDate(data.Time || 0)],
+                },
+                chapters: null,
+                isFavorite: data.F,
+            };
         },
-        // 可选, 调整图片加载的行为; 如不需要, 删除此字段
+        loadEp: async (id, epId) => {
+            let [comicId, len] = String(id || "").split("#");
+            if (!len || !(parseInt(len, 10) > 0)) {
+                let data = await this.post(
+                    "/api/getbookinfo",
+                    `bid=${encodeURIComponent(comicId)}`
+                );
+                len = data && data.Len ? String(data.Len) : "0";
+            }
+            return {
+                images: this.getThumbnails(comicId, len),
+            };
+        },
         onImageLoad: (url, comicId, epId) => {
             return {
                 headers: {
-                    'Referer': 'https://noy1.top/',
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Referer": `${this.webUrl}/`,
                 },
-            }
+            };
         },
-        // [v3.1.4添加] 可选, 调整缩略图(封面, 预览, 头像等)加载的行为; 如不需要, 删除此字段
         onThumbnailLoad: (url) => {
             return {
                 headers: {
-                    'Referer': 'https://noy1.top/',
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                    "Referer": `${this.webUrl}/`,
                 },
-            }
+            };
         },
-        // 加载评论
         loadComments: async (id, subId, page, replyTo) => {
             let [comicId] = id.split("#");
-            let data = await this.post("https://noy1.top/api/getComment", `bid=${comicId}&page=${page}`);
+            let data = await this.post(
+                "/api/getComment",
+                `bid=${encodeURIComponent(comicId)}&page=${page}`
+            );
             let over = data.over;
-            let getReplyCount = function (cid) {
-                return data.info.filter(c => c.reply == cid).length
-            }
-            let comments = data.info;
-            let maxPage = over ? page : page + 1
-            if (replyTo) {
-                comments = comments.filter(c => c.reply == replyTo);
-            }
+            let allComments = Array.isArray(data.info) ? data.info : [];
+            let getReplyCount = (cid) => allComments.filter((c) => c.reply == cid).length;
+            let comments = replyTo
+                ? allComments.filter((c) => c.reply == replyTo)
+                : allComments;
+            let maxPage = over ? page : page + 1;
             return {
-                comments: comments.map(c => {
-                    return {
-                        userName: c.username,
-                        avatar: `https://bucket.noy.asia/${c.avatarUrl}`,
-                        content: c.content,
-                        time: new Date(c.time * 1000).format(),
-                        replyCount: getReplyCount(c.cid),
-                        id: c.cid
-                    }
-                }),
-                maxPage: maxPage
-            }
+                comments: comments.map((c) => ({
+                    userName: c.username,
+                    avatar: c.avatarUrl ? `${this.bucketUrl}/${c.avatarUrl}` : "",
+                    content: c.content,
+                    time: this.formatDate(c.time || 0),
+                    replyCount: getReplyCount(c.cid),
+                    id: c.cid,
+                })),
+                maxPage: maxPage,
+            };
         },
-        // 发送评论, 返回任意值表示成功
         sendComment: async (id, subId, content, replyTo) => {
-            if (!replyTo) {
-                replyTo = -1;
-            }
+            if (!replyTo) replyTo = -1;
             let [comicId] = id.split("#");
-            let data = await this.post("https://noy1.top/api/sendComment", `bid=${comicId}&platform=web&content=${content}&reply=${replyTo}`);
-            if (data.status === 'ok') {
+            let body = `bid=${encodeURIComponent(comicId)}&platform=web&content=${encodeURIComponent(content)}&reply=${encodeURIComponent(replyTo)}`;
+            let data = await this.post("/api/sendComment", body);
+            if (this.isOkStatus(data.status)) {
                 return "ok";
             }
             throw data.status;
-        }
+        },
+    }
+
+    settings = {
+        webDomain: {
+            title: "访问域名 (Web)",
+            type: "input",
+            default: NoyAcgSource.defaultWebUrl,
+        },
+        imgDomain: {
+            title: "图片CDN域名",
+            type: "input",
+            default: NoyAcgSource.defaultImgUrl,
+        },
+        bucketDomain: {
+            title: "头像CDN域名",
+            type: "input",
+            default: NoyAcgSource.defaultBucketUrl,
+        },
+        dailyCheckInTask: {
+            title: "每日自动签到",
+            type: "switch",
+            default: true,
+        },
+        dailyCheckIn: {
+            title: "手动签到",
+            type: "callback",
+            buttonText: "签到",
+            callback: () => this.dailyCheckIn(false),
+        },
     }
 }

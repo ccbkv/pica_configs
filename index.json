@@ -111,7 +111,7 @@
         "name": "NoyAcg",
         "fileName": "noyacg.js",
         "key": "noyacg",
-        "version": "1.0.0"
+        "version": "1.2.0"
     },
     {
         "name": "优酷漫画",
@@ -153,6 +153,36 @@
         "name": "18漫画",
         "fileName": "mh18.js",
         "key": "mh18",
+        "version": "1.0.0"
+    },
+    {
+        "name": "CosplayTele",
+        "fileName": "cosplaytele.js",
+        "key": "cosplaytele",
+        "version": "1.0.0"
+    },
+    {
+        "name": "绅士会所",
+        "fileName": "hentaiclub.js",
+        "key": "hentaiclub",
+        "version": "1.0.0"
+    },
+        {
+        "name": "HentaiCosplay",
+        "fileName": "hentaicosplay.js",
+        "key": "hentaicosplay",
+        "version": "1.0.0"
+    },
+        {
+        "name": "NudeCosplay",
+        "fileName": "nudecosplay.js",
+        "key": "nudecosplay",
+        "version": "1.0.0"
+    },
+        {
+        "name": "PixiBB",
+        "fileName": "pixibb.js",
+        "key": "pixibb",
         "version": "1.0.0"
     },
     {
