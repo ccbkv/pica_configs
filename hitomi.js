@@ -1,12 +1,66 @@
 /** @type {import('./_venera_.js')} */
 
+const HITOMI_ALL_LANGUAGE_CATEGORIES = [
+    '全部最新', '无字/无对白',
+    '中文', '日语', '英语', '韩语', '西班牙语', '法语', '德语', '俄语',
+    '葡萄牙语', '意大利语', '泰语', '越南语', '印尼语',
+    '波兰语', '土耳其语', '阿拉伯语', '荷兰语', '乌克兰语', '捷克语',
+    '匈牙利语', '瑞典语', '芬兰语', '希腊语', '罗马尼亚语', '保加利亚语',
+    '他加禄语', '丹麦语', '挪威语', '斯洛伐克语', '希伯来语', '波斯语',
+    '印地语', '加泰罗尼亚语', '塞尔维亚语', '爱沙尼亚语', '冰岛语', '拉丁语',
+    '阿尔巴尼亚语', '世界语', '缅甸语', '蒙古语', '宿务语', '爪哇语',
+    '高棉语', '梵语',
+]
+
+const HITOMI_FILTER_LANGUAGES = [
+    'all-全部语言',
+    'chinese-中文',
+    'japanese-日本語',
+    'english-English',
+    'korean-한국어',
+    'textless narrative-无字',
+    'spanish-Español',
+    'french-Français',
+    'german-Deutsch',
+    'russian-Русский',
+    'portuguese-Português',
+    'italian-Italiano',
+    'thai-ไทย',
+    'vietnamese-Tiếng Việt',
+    'indonesian-Bahasa Indonesia',
+    'polish-Polski',
+    'turkish-Türkçe',
+    'arabic-العربية',
+    'dutch-Nederlands',
+    'ukrainian-Українська',
+]
+
+const HITOMI_FILTER_TYPES = [
+    'all-全部类别',
+    'doujinshi-同人志',
+    'manga-漫画',
+    'artistcg-画师CG',
+    'gamecg-游戏CG',
+    'imageset-图集',
+    'anime-动画',
+]
+
+const HITOMI_FILTER_SORTS = [
+    '0-上传日期',
+    '1-发布日期',
+    '2-热门 | 今天',
+    '3-热门 | 一周',
+    '4-热门 | 一个月',
+    '5-热门 | 一年',
+    '6-随机',
+]
 
 class HitomiComicSource extends ComicSource {
     name = "hitomi"
     key = "hitomi"
-    version = "1.0.0"
+    version = "1.0.1"
     minAppVersion = "4.9.0"
-    url="https://raw.githubusercontent.com/ccbkv/pica_configs/refs/heads/master/hitomi.js"
+    url = "https://raw.githubusercontent.com/ccbkv/pica_configs/refs/heads/master/hitomi.js"
 
     get baseDomain() {
         return 'gold-usergeneratedcontent.net'
@@ -21,6 +75,10 @@ class HitomiComicSource extends ComicSource {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
             'Referer': 'https://hitomi.la/',
         }
+    }
+
+    cleanText(value) {
+        return String(value || '').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim()
     }
 
     async get(url, headers = {}) {
@@ -64,7 +122,9 @@ class HitomiComicSource extends ComicSource {
             }
         }
         if (res.status !== 200 && res.status !== 206) {
-            throw new Error('HTTP ' + res.status + ': ' + url)
+            const error = new Error('HTTP ' + res.status + ': ' + url)
+            error.status = res.status
+            throw error
         }
         let bytes = this.bytes(res.body)
         if (res.status === 206) {
@@ -95,7 +155,15 @@ class HitomiComicSource extends ComicSource {
 
     async fetchComicData(url, page) {
         const start = (page - 1) * 100
-        const data = await this.getBytes(url, [start, start + 99])
+        let data
+        try {
+            data = await this.getBytes(url, [start, start + 99])
+        } catch (e) {
+            if (e && e.status === 404) {
+                return { comics: [], maxPage: 1 }
+            }
+            throw e
+        }
         if (data.total % 4 !== 0) throw new Error('Invalid nozomi total length')
         return {
             comics: await this.comicsFromIds(this.decodeIds(data.bytes)),
@@ -111,7 +179,7 @@ class HitomiComicSource extends ComicSource {
                     return await this.getComicInfoBrief(String(id))
                 } catch (e) {
                     // An index can still contain a gallery whose card returns 404.
-                    if (e.status === 404) return null
+                    if (e && e.status === 404) return null
                     throw e
                 }
             }))
@@ -120,64 +188,94 @@ class HitomiComicSource extends ComicSource {
         return comics
     }
 
+    _extractCoverUrl(doc) {
+        const img = doc.querySelector('div.dj-img1 img') ||
+            doc.querySelector('div.cg-img1 img') ||
+            doc.querySelector('div.acg-img1 img') ||
+            doc.querySelector('div.anime-img1 img') ||
+            doc.querySelector('picture img')
+        const dataSrc = img?.attributes['data-src'] || img?.attributes['src'] || ''
+        if (dataSrc) {
+            const clean = dataSrc.trim().replace(/^https?:/i, '')
+            const slash = clean.indexOf('/', 2)
+            if (slash > 0) {
+                return ('https://atn.' + this.baseDomain + clean.slice(slash))
+                    .replace('avifbigtn', 'webpbigtn')
+                    .replace('avifsmallbigtn', 'webpbigtn')
+                    .replace(/\.avif(?:$|\?)/i, '.webp')
+            }
+        }
+        const source = doc.querySelector('div.dj-img1 > picture > source') ||
+            doc.querySelector('div.cg-img1 > picture > source') ||
+            doc.querySelector('picture > source')
+        const srcset = source?.attributes['data-srcset'] || source?.attributes['srcset'] || ''
+        if (srcset) {
+            const first = srcset.split(',')[0].trim().split(/\s+/)[0]
+            const clean = first.replace(/^https?:/i, '')
+            const slash = clean.indexOf('/', 2)
+            if (slash > 0) {
+                return ('https://atn.' + this.baseDomain + clean.slice(slash))
+                    .replace('avifbigtn', 'webpbigtn')
+                    .replace('avifsmallbigtn', 'webpbigtn')
+                    .replace(/\.avif(?:$|\?)/i, '.webp')
+            }
+        }
+        return ''
+    }
+
     async getComicInfoBrief(id) {
         const html = await this.get(this.ltn + '/galleryblock/' + id + '.html')
         const doc = new HtmlDocument(html)
         try {
             const title = doc.querySelector('h1.lillie > a')
             if (!title) throw new Error('Missing gallery title: ' + id)
-            const href = title.attributes.href
+            const href = title.attributes.href || ('/galleries/' + id + '.html')
             const link = href.startsWith('https://') ? href : 'https://hitomi.la' + href
-            const artist = (doc.querySelector('div.artist-list a')?.text || 'N/A').trim()
-            let cover = ''
-            const source = doc.querySelector('div.dj-img1 > picture > source') ||
-                doc.querySelector('div.cg-img1 > picture > source')
-            const srcset = source?.attributes['data-srcset']
-            if (srcset) {
-                let path = srcset.replace(/^https?:/, '').substring(2)
-                path = path.substring(path.indexOf('/'))
-                cover = ('https://atn.' + this.baseDomain + path)
-                    .replace(/2x.*/, '').replace(/\s/g, '')
-                    .replace('avifbigtn', 'webpbigtn').replace('.avif', '.webp')
-            }
+            const artist = this.cleanText(doc.querySelector('div.artist-list a')?.text || 'N/A')
+            const cover = this._extractCoverUrl(doc)
             let type = '', language = ''
             const tags = []
-            const table = doc.querySelector('div.dj-content > table.dj-desc > tbody')
-            if (!table) throw new Error('Missing gallery description: ' + id)
-            for (const row of table.children) {
-                const cells = row.children
-                const label = cells[0]?.text.trim()
-                if (label === 'Type') type = cells[1].text.trim()
-                if (label === 'Language') language = cells[1].text.trim()
-                if (label === 'Series') {
-                    for (const a of row.querySelectorAll('td.series-list > ul > li > a')) {
-                        if (a.text !== 'N/A') tags.push(a.text)
-                    }
-                }
-                if (label === 'Tags') {
-                    for (const a of row.querySelectorAll('td.relatedtags > ul > li > a')) {
-                        tags.push(a.text)
+            const table = doc.querySelector('div.dj-content > table.dj-desc > tbody') ||
+                doc.querySelector('div.dj-content > table.dj-desc')
+            if (table) {
+                for (const row of table.querySelectorAll('tr')) {
+                    const cells = row.children
+                    if (!cells || cells.length < 2) continue
+                    const label = this.cleanText(cells[0]?.text)
+                    if (label === 'Type') type = this.cleanText(cells[1].text)
+                    else if (label === 'Language') language = this.cleanText(cells[1].text)
+                    else if (label === 'Series') {
+                        for (const a of row.querySelectorAll('td.series-list > ul > li > a')) {
+                            const t = this.cleanText(a.text)
+                            if (t && t !== 'N/A') tags.push(t)
+                        }
+                    } else if (label === 'Tags') {
+                        for (const a of row.querySelectorAll('td.relatedtags > ul > li > a')) {
+                            const t = this.cleanText(a.text)
+                            if (t) tags.push(t)
+                        }
                     }
                 }
             }
             const subtitle = ['', 'N/A', 'Unknown', '未知'].includes(artist) ? '' : artist
-            return new Comic({
+            const comicData = {
                 id: link,
-                title: title.text,
+                title: this.cleanText(title.text),
                 subtitle,
                 subTitle: subtitle,
                 cover,
                 tags,
-                description: type + '    ' + language,
+                description: [type, language].filter(Boolean).join('    '),
                 language,
-            })
+            }
+            return typeof Comic === 'function' ? new Comic(comicData) : comicData
         } finally {
             doc.dispose()
         }
     }
 
     galleryId(target) {
-        const value = String(target)
+        const value = String(target || '').trim()
         if (/^\d+$/.test(value)) return value
         const match = /(\d+)\.html(?:[?#].*)?$/.exec(value)
         if (!match) throw new Error('Invalid gallery ID: ' + value)
@@ -188,6 +286,23 @@ class HitomiComicSource extends ComicSource {
         const id = this.galleryId(target)
         const body = await this.get(this.ltn + '/galleries/' + id + '.js')
         return JSON.parse(body.slice(body.indexOf('{')).trim().replace(/;\s*$/, ''))
+    }
+
+    buildNozomiPath(area, tag, language, optionIndex) {
+        const lang = encodeURIComponent(language || 'all')
+        const orderby = optionIndex >= 2 && optionIndex <= 5 ? 'popular' : 'date'
+        const orderbykey = ['', 'published', 'today', 'week', 'month', 'year'][optionIndex] || ''
+        if (orderby === 'popular' || optionIndex === 1) {
+            if (area === 'all') {
+                return orderby + '/' + orderbykey + '-' + lang
+            }
+            return encodeURIComponent(area) + '/' + orderby + '/' + orderbykey + '/' +
+                encodeURIComponent(tag) + '-' + lang
+        }
+        if (area === 'all') {
+            return 'index-' + lang
+        }
+        return encodeURIComponent(area) + '/' + encodeURIComponent(tag) + '-' + lang
     }
 
     explore = [{
@@ -203,13 +318,14 @@ class HitomiComicSource extends ComicSource {
 
     category = {
         title: 'hitomi',
+        key: 'hitomi',
         parts: [
             {
-                name: '语言',
+                name: '全部与无字',
                 type: 'fixed',
-                categories: ['汉语', '英语'],
+                categories: ['全部最新', '无字/无对白'],
                 itemType: 'category',
-                categoryParams: ['language:chinese', 'language:english'],
+                categoryParams: ['language:all', 'language:textless narrative'],
             },
             {
                 name: '类别',
@@ -221,6 +337,73 @@ class HitomiComicSource extends ComicSource {
                     'type:gamecg', 'type:imageset', 'type:anime',
                 ],
             },
+            {
+                name: '常用语言',
+                type: 'fixed',
+                categories: [
+                    '中文', '日语', '英语', '韩语', '西班牙语', '法语', '德语',
+                    '俄语', '葡萄牙语', '意大利语', '泰语', '越南语', '印尼语',
+                ],
+                itemType: 'category',
+                categoryParams: [
+                    'language:chinese', 'language:japanese', 'language:english',
+                    'language:korean', 'language:spanish', 'language:french',
+                    'language:german', 'language:russian', 'language:portuguese',
+                    'language:italian', 'language:thai', 'language:vietnamese',
+                    'language:indonesian',
+                ],
+            },
+            {
+                name: '更多语言',
+                type: 'fixed',
+                categories: [
+                    '波兰语', '土耳其语', '阿拉伯语', '荷兰语', '乌克兰语', '捷克语',
+                    '匈牙利语', '瑞典语', '芬兰语', '希腊语', '罗马尼亚语', '保加利亚语',
+                    '他加禄语', '丹麦语', '挪威语', '斯洛伐克语', '希伯来语', '波斯语',
+                    '印地语', '加泰罗尼亚语', '塞尔维亚语', '爱沙尼亚语', '冰岛语', '拉丁语',
+                    '阿尔巴尼亚语', '世界语', '缅甸语', '蒙古语', '宿务语', '爪哇语',
+                    '高棉语', '梵语',
+                ],
+                itemType: 'category',
+                categoryParams: [
+                    'language:polish', 'language:turkish', 'language:arabic',
+                    'language:dutch', 'language:ukrainian', 'language:czech',
+                    'language:hungarian', 'language:swedish', 'language:finnish',
+                    'language:greek', 'language:romanian', 'language:bulgarian',
+                    'language:tagalog', 'language:danish', 'language:norwegian',
+                    'language:slovak', 'language:hebrew', 'language:persian',
+                    'language:hindi', 'language:catalan', 'language:serbian',
+                    'language:estonian', 'language:icelandic', 'language:latin',
+                    'language:albanian', 'language:esperanto', 'language:burmese',
+                    'language:mongolian', 'language:cebuano', 'language:javanese',
+                    'language:khmer', 'language:sanskrit',
+                ],
+            },
+            {
+                name: '热门女性与通用标签',
+                type: 'fixed',
+                categories: [
+                    '独一女主', '巨乳', '萝莉', '百合', '丝袜', '校服', '泳装',
+                    '女仆', '扶他', 'NTR', '全彩', '无修正', '合集', '条漫', '连载系列',
+                ],
+                itemType: 'category',
+                categoryParams: [
+                    'female:sole female', 'female:big breasts', 'female:loli',
+                    'female:yuri', 'female:stockings', 'female:schoolgirl uniform',
+                    'female:swimsuit', 'female:maid', 'female:futanari',
+                    'female:netorare', 'tag:full color', 'tag:uncensored',
+                    'tag:anthology', 'tag:webtoon', 'tag:multi-work series',
+                ],
+            },
+            {
+                name: '热门男性标签',
+                type: 'fixed',
+                categories: ['独一男主', '正太', '伪娘', '耽美'],
+                itemType: 'category',
+                categoryParams: [
+                    'male:sole male', 'male:shota', 'male:tomgirl', 'male:yaoi',
+                ],
+            },
         ],
         enableRankingPage: true,
     }
@@ -230,26 +413,32 @@ class HitomiComicSource extends ComicSource {
     categoryComics = {
         load: async (category, param, options, page) => {
             const term = String(param || '').toLowerCase().trim()
-            const match = /^([a-z]+):([^:]+)$/.exec(term)
+            const match = /^([a-z]+):(.+)$/.exec(term)
             if (!match) throw new Error('不合法的标签，请使用namespace:tag的格式')
-            const namespace = match[1]
-            const value = match[2].replace(/_/g, ' ')
-            const area = namespace === 'language' ? 'all' :
-                (namespace === 'female' || namespace === 'male' ? 'tag' : namespace)
-            const tag = namespace === 'language' ? 'index' :
-                (area === 'tag' && namespace !== 'tag' ? namespace + ':' + value : value)
-            const language = namespace === 'language' ? value : 'all'
-            const option = parseInt(options?.[0] || '0')
-            const orderby = option >= 2 && option <= 5 ? 'popular' : 'date'
-            const orderbykey = ['', 'published', 'today', 'week', 'month', 'year'][option]
-            let path
-            if (orderby === 'popular' || option === 1) {
-                path = area === 'all'
-                    ? orderby + '/' + orderbykey + '-' + language
-                    : area + '/' + orderby + '/' + orderbykey + '/' + encodeURI(tag) + '-' + language
+            let namespace = match[1]
+            if (namespace === 'parody') namespace = 'series'
+            const value = match[2].replace(/_/g, ' ').trim()
+
+            const option = parseInt(options?.[0] || '0', 10) || 0
+            const secondOpt = String(options?.[1] || 'all').trim()
+
+            let area, tag, language
+            if (namespace === 'language') {
+                language = value
+                if (secondOpt && secondOpt !== 'all') {
+                    area = 'type'
+                    tag = secondOpt
+                } else {
+                    area = 'all'
+                    tag = 'index'
+                }
             } else {
-                path = (area === 'all' ? '' : area + '/') + encodeURI(tag) + '-' + language
+                area = (namespace === 'female' || namespace === 'male') ? 'tag' : namespace
+                tag = (area === 'tag' && namespace !== 'tag') ? (namespace + ':' + value) : value
+                language = (secondOpt && secondOpt !== 'all') ? secondOpt : 'all'
             }
+
+            const path = this.buildNozomiPath(area, tag, language, option)
             if (option !== 6) {
                 return this.fetchComicData(this.ltn + '/' + path + '.nozomi', page)
             }
@@ -258,7 +447,14 @@ class HitomiComicSource extends ComicSource {
             const url = this.ltn + '/n/' + path + '.nozomi'
             if (page === 1 || !this._categoryRandom.has(url)) {
                 const result = (async () => {
-                    const ids = this.decodeIds((await this.getBytes(url)).bytes)
+                    let raw
+                    try {
+                        raw = await this.getBytes(url)
+                    } catch (e) {
+                        if (e && e.status === 404) return []
+                        throw e
+                    }
+                    const ids = this.decodeIds(raw.bytes)
                     for (let i = ids.length - 1; i > 0; i--) {
                         const j = Math.floor(Math.random() * (i + 1))
                         ;[ids[i], ids[j]] = [ids[j], ids[i]]
@@ -284,18 +480,46 @@ class HitomiComicSource extends ComicSource {
                 maxPage: Math.max(1, Math.ceil(ids.length / 25)),
             }
         },
-        optionList: [{
-            options: [
-                '0-上传日期', '1-发布日期', '2-热门 | 今天',
-                '3-热门 | 一周', '4-热门 | 一个月', '5-热门 | 一年', '6-随机',
-            ],
-            notShowWhen: null,
-            showWhen: null,
-        }],
+        optionList: [
+            {
+                label: '排序',
+                options: HITOMI_FILTER_SORTS,
+                notShowWhen: null,
+                showWhen: null,
+            },
+            {
+                label: '语言',
+                options: HITOMI_FILTER_LANGUAGES,
+                notShowWhen: HITOMI_ALL_LANGUAGE_CATEGORIES,
+                showWhen: null,
+            },
+            {
+                label: '类别',
+                options: HITOMI_FILTER_TYPES,
+                notShowWhen: null,
+                showWhen: HITOMI_ALL_LANGUAGE_CATEGORIES,
+            },
+        ],
         ranking: {
-            options: ['today-今天', 'week-一周', 'month-一个月', 'year-一年'],
-            load: async (option, page) => this.fetchComicData(
-                this.ltn + '/popular/' + option + '-all.nozomi', page || 1),
+            options: [
+                'today-今日热门',
+                'week-本周热门',
+                'month-本月热门',
+                'year-今年热门',
+                'today/chinese-中文 · 今日',
+                'week/chinese-中文 · 本周',
+                'month/chinese-中文 · 本月',
+                'year/chinese-中文 · 今年',
+            ],
+            load: async (option, page) => {
+                const parts = String(option || 'today').split('/')
+                const period = parts[0] || 'today'
+                const lang = parts[1] || 'all'
+                return this.fetchComicData(
+                    this.ltn + '/popular/' + period + '-' + encodeURIComponent(lang) + '.nozomi',
+                    page || 1
+                )
+            },
         },
     }
 
@@ -304,11 +528,26 @@ class HitomiComicSource extends ComicSource {
     search = {
         load: async (keyword, options, page) => {
             const language = options?.[0] || 'all'
-            const query = (keyword || '').trim() +
-                (language === 'all' ? '' : ' language:' + language)
-            const key = this.baseDomain + '\n' + query
+            const typeOpt = options?.[1] || 'all'
+            const sortOpt = parseInt(options?.[2] || '0', 10) || 0
+
+            const parts = []
+            const kw = String(keyword || '').trim()
+            if (kw) parts.push(kw)
+            if (typeOpt && typeOpt !== 'all' && !/\btype:/i.test(kw)) {
+                parts.push('type:' + typeOpt)
+            }
+            if (language && language !== 'all' && !/\blanguage:/i.test(kw)) {
+                parts.push('language:' + language.replace(/ /g, '_'))
+            }
+            const query = parts.join(' ').trim()
+            const key = this.baseDomain + '\n' + query + '\n' + sortOpt
+
             if (page === 1 || this._search?.key !== key) {
-                this._search = { key, result: new HitomiSearch(this, query).search() }
+                this._search = {
+                    key,
+                    result: new HitomiSearch(this, query, sortOpt).search(),
+                }
             }
             const search = this._search
             let ids
@@ -323,12 +562,26 @@ class HitomiComicSource extends ComicSource {
                 maxPage: Math.max(1, Math.ceil(ids.length / 25)),
             }
         },
-        optionList: [{
-            type: 'select',
-            label: '语言',
-            options: ['all-All', 'chinese-中文', 'japanese-日本語', 'english-English'],
-            default: 'all',
-        }],
+        optionList: [
+            {
+                type: 'select',
+                label: '语言',
+                options: HITOMI_FILTER_LANGUAGES,
+                default: 'all',
+            },
+            {
+                type: 'select',
+                label: '类别',
+                options: HITOMI_FILTER_TYPES,
+                default: 'all',
+            },
+            {
+                type: 'select',
+                label: '排序',
+                options: HITOMI_FILTER_SORTS,
+                default: '0',
+            },
+        ],
         enableTagsSuggestions: false,
     }
 
@@ -354,9 +607,10 @@ class HitomiComicSource extends ComicSource {
             if (!tags.Series.length) tags.Series.push('N/A')
             const gg = new GG(this)
             await gg.getGg(id)
-            const details = new ComicDetails({
-                title: g.title,
+            const detailData = {
+                title: g.japanese_title || g.title || brief.title,
                 subtitle: brief.subTitle,
+                subTitle: brief.subTitle,
                 cover: brief.cover,
                 tags,
                 chapters: null,
@@ -365,7 +619,9 @@ class HitomiComicSource extends ComicSource {
                 updateTime: g.date,
                 url: brief.id,
                 maxPage: files.length,
-            })
+                pages: files.length,
+            }
+            const details = typeof ComicDetails === 'function' ? new ComicDetails(detailData) : detailData
             // PicaComic's parser reads subTitle; Venera's constructor uses subtitle.
             details.subTitle = brief.subTitle
             return details
@@ -375,7 +631,16 @@ class HitomiComicSource extends ComicSource {
             const g = await this.getGallery(id)
             const gg = new GG(this)
             await gg.getGg(id)
-            return { images: (g.files || []).map(file => gg.urlFromHash(file, 'webp', null)) }
+            const images = (g.files || []).map(file => {
+                if (file.haswebp !== 0) {
+                    return gg.urlFromHash(file, 'webp', 'webp')
+                }
+                if (file.hasavif === 1) {
+                    return gg.urlFromHash(file, 'avif', 'avif')
+                }
+                return gg.urlFromHash(file, 'images', null)
+            })
+            return { images }
         },
         onImageLoad: (url, comicId, epId) => ({ headers: this.headers }),
         onThumbnailLoad: (url) => ({ headers: this.headers }),
@@ -406,13 +671,13 @@ class HitomiComicSource extends ComicSource {
             },
         },
     }
-
 }
 
 class HitomiSearch {
-    constructor(source, keyword) {
+    constructor(source, keyword, sortOption = 0) {
         this.source = source
         this.keyword = keyword
+        this.sortOption = sortOption
         this.tagIndexVersion = null
         this.nozomiExtension = '.nozomi'
         this.indexDir = 'galleriesindex'
@@ -422,16 +687,75 @@ class HitomiSearch {
         this.rangeCache = new Map()
     }
 
+    sanitize(input) {
+        return String(input || '').replace(/[\/#]/g, '')
+    }
+
     async search() {
-        await this.getTagIndexVersion()
         const positive = [], negative = [], languages = []
-        for (let term of this.keyword.toLowerCase().trim().split(/\s+/).filter(Boolean)) {
-            term = term.replace(/_/g, ' ')
+        let sortOption = this.sortOption
+
+        for (let raw of String(this.keyword || '').toLowerCase().trim().split(/\s+/).filter(Boolean)) {
+            let term = raw.replace(/_/g, ' ')
+            if (term.startsWith('parody:')) term = 'series:' + term.slice('parody:'.length)
+            else if (term.startsWith('-parody:')) term = '-series:' + term.slice('-parody:'.length)
+
+            // Parse inline hitomi.la sort directives if user typed them
+            if (term === 'orderby:datepublished' || term === 'orderbykey:published') {
+                sortOption = 1; continue
+            }
+            if (term === 'orderbykey:today') { sortOption = 2; continue }
+            if (term === 'orderbykey:week') { sortOption = 3; continue }
+            if (term === 'orderbykey:month') { sortOption = 4; continue }
+            if (term === 'orderbykey:year') { sortOption = 5; continue }
+            if (term === 'orderby:random' || term === 'orderbydirection:random') {
+                sortOption = 6; continue
+            }
+            if (term.startsWith('orderby:') || term.startsWith('sortby:') ||
+                term.startsWith('orderbykey:') || term.startsWith('orderbydirection:')) {
+                continue
+            }
+
             if (term.startsWith('-')) negative.push(term.slice(1))
             else if (term.startsWith('language:')) languages.push(term)
             else positive.push(term)
         }
+
+        const needIndex = positive.some(t => !t.includes(':')) || negative.some(t => !t.includes(':'))
+        if (needIndex) {
+            await this.getTagIndexVersion()
+        }
+
+        // Fast path: single namespace term (or none) + at most 1 language + no negative terms
+        if (negative.length === 0 && languages.length <= 1 && positive.length <= 1 &&
+            (positive.length === 0 || positive[0].includes(':'))) {
+            const lang = languages.length === 1
+                ? languages[0].slice('language:'.length)
+                : 'all'
+            let area = 'all', tag = 'index'
+            if (positive.length === 1) {
+                const colon = positive[0].indexOf(':')
+                const ns = positive[0].slice(0, colon)
+                const val = positive[0].slice(colon + 1)
+                if (ns === 'female' || ns === 'male') {
+                    area = 'tag'
+                    tag = positive[0]
+                } else {
+                    area = ns
+                    tag = val
+                }
+            }
+            const path = this.source.buildNozomiPath(area, tag, lang, sortOption === 6 ? 0 : sortOption)
+            const ids = await this.getGalleryIdsFromRawNozomiPath(path)
+            if (sortOption === 6) this.shuffle(ids)
+            return ids
+        }
+
         let results
+        const primaryLang = languages.length === 1
+            ? languages[0].slice('language:'.length)
+            : 'all'
+
         if (languages.length === 1 && positive.length === 1 && positive[0].includes(':')) {
             results = await this.getGalleryIdsForTermAndLanguage(
                 positive.shift(), languages.shift().slice('language:'.length))
@@ -440,6 +764,7 @@ class HitomiSearch {
             results = first ? await this.getGalleryIdsForQuery(first) :
                 await this.getGalleryIdsFromNozomi(null, 'index', 'all')
         }
+
         for (const term of [...positive, ...languages]) {
             const ids = await this.getGalleryIdsForQuery(term)
             const next = []
@@ -455,6 +780,7 @@ class HitomiSearch {
             }
             results = next
         }
+
         for (const term of negative) {
             const ids = await this.getGalleryIdsForQuery(term)
             const next = []
@@ -466,7 +792,40 @@ class HitomiSearch {
             }
             results = next
         }
+
+        if (results.length > 1) {
+            if (sortOption >= 1 && sortOption <= 5) {
+                const sortPath = this.source.buildNozomiPath('all', 'index', primaryLang, sortOption)
+                const ordered = await this.getGalleryIdsFromRawNozomiPath(sortPath)
+                if (ordered.length > 0) {
+                    const matched = new Set(results)
+                    const reordered = []
+                    for (const id of ordered) {
+                        if (matched.has(id)) {
+                            reordered.push(id)
+                            matched.delete(id)
+                        }
+                    }
+                    // For date/published, append any remaining items; for popular, keep ranked items first.
+                    if (sortOption === 1 && matched.size > 0) {
+                        for (const id of results) {
+                            if (matched.has(id)) reordered.push(id)
+                        }
+                    }
+                    results = reordered
+                }
+            } else if (sortOption === 6) {
+                this.shuffle(results)
+            }
+        }
         return results
+    }
+
+    shuffle(ids) {
+        for (let i = ids.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1))
+            ;[ids[i], ids[j]] = [ids[j], ids[i]]
+        }
     }
 
     async getTagIndexVersion() {
@@ -475,17 +834,26 @@ class HitomiSearch {
         if (!/^\d+$/.test(this.tagIndexVersion)) throw new Error('Invalid index version')
     }
 
+    async getGalleryIdsFromRawNozomiPath(path) {
+        const url = this.source.ltn + '/n/' + path + this.nozomiExtension
+        try {
+            return this.source.decodeIds((await this.source.getBytes(url)).bytes)
+        } catch (e) {
+            if (e && e.status === 404) return []
+            throw e
+        }
+    }
+
     async getGalleryIdsFromNozomi(area, tag, language) {
-        const url = this.source.ltn + '/n/' +
-            (area == null ? '' : encodeURIComponent(area) + '/') +
-            encodeURIComponent(tag) + '-' + encodeURIComponent(language) + this.nozomiExtension
-        return this.source.decodeIds((await this.source.getBytes(url)).bytes)
+        const path = (area == null ? '' : encodeURIComponent(area) + '/') +
+            encodeURIComponent(tag) + '-' + encodeURIComponent(language)
+        return this.getGalleryIdsFromRawNozomiPath(path)
     }
 
     async getGalleryIdsForQuery(query) {
         query = query.replace(/_/g, ' ')
         if (query.includes(':')) return this.getGalleryIdsForTermAndLanguage(query, 'all')
-        const key = this.hashTerm(query)
+        const key = this.hashTerm(this.sanitize(query))
         const node = await this.getNodeAtAddress('galleries', 0)
         const data = await this.bSearch('galleries', key, node)
         return data == null ? [] : this.getGalleryIdsFromData(data)
@@ -611,37 +979,44 @@ class HitomiSearch {
 class GG {
     constructor(source) {
         this.source = source
-        this.numbers = []
-        this.initialG = 1
+        this.numbers = new Set()
+        this.initialG = 0
         this.b = null
     }
 
     static cache = null
 
     mm(g) {
-        return this.numbers.includes(String(g)) ? (~this.initialG & 1) : this.initialG
+        return this.numbers.has(Number(g)) ? (this.initialG ^ 1) : this.initialG
     }
 
     static s(hash) {
         const match = /(..)(.)$/.exec(hash)
-        return match ? parseInt(match[2] + match[1], 16).toString() : ''
+        return match ? parseInt(match[2] + match[1], 16).toString(10) : ''
     }
 
     async getGg(galleryId) {
         const domain = this.source.baseDomain
-        if (GG.cache && GG.cache.domain === domain && Date.now() - GG.cache.time < 100) {
+        // Cache gg.js for 10 minutes (aligned with official common.js periodic refresh)
+        if (GG.cache && GG.cache.domain === domain && Date.now() - GG.cache.time < 600000) {
             this.numbers = GG.cache.numbers
             this.initialG = GG.cache.initialG
             this.b = GG.cache.b
             return
         }
-        const body = await this.source.get(this.source.ltn + '/gg.js?_=1683939645979', {
+        const body = await this.source.get(this.source.ltn + '/gg.js?_=' + Date.now(), {
             'Referer': 'https://hitomi.la/reader/' + galleryId + '.html',
         })
-        const b = /b:\s*'(\d+)/.exec(body)
-        const initial = /var o = (\d+)/.exec(body)
+        const b = /b:\s*'(\d+)\/?'/.exec(body)
+        const initial = /var\s+o\s*=\s*(\d+)/.exec(body)
         if (!b || !initial) throw new Error('Invalid gg.js')
-        this.numbers = Array.from(body.matchAll(/case (\d+)/g), m => m[1])
+        const nums = new Set()
+        const re = /case\s+(\d+)\s*:/g
+        let m
+        while ((m = re.exec(body)) !== null) {
+            nums.add(Number(m[1]))
+        }
+        this.numbers = nums
         this.b = b[1]
         this.initialG = Number(initial[1])
         GG.cache = {
@@ -650,18 +1025,20 @@ class GG {
         }
     }
 
-    subdomainFromUrl(url, base) {
-        let retval = base == null ? 'b' : base
-        const match = /\/[0-9a-f]{61}([0-9a-f]{2})([0-9a-f])/.exec(url)
-        if (!match) return 'a'
-        const g = parseInt(match[2] + match[1], 16)
-        const char = String.fromCharCode(97 + this.mm(g))
-        if (retval === 'tn') retval = char + retval
-        else if (retval === 'w') {
-            if (char === 'a') retval += '1'
-            else if (char === 'b') retval += '2'
+    subdomainFromUrl(url, base, dir) {
+        let retval = ''
+        if (!base) {
+            if (dir === 'webp') retval = 'w'
+            else if (dir === 'avif') retval = 'a'
         }
-        return retval
+        const match = /\/[0-9a-f]{61}([0-9a-f]{2})([0-9a-f])/.exec(url)
+        if (!match) return retval || 'a'
+        const g = parseInt(match[2] + match[1], 16)
+        const m = this.mm(g)
+        if (base) {
+            return String.fromCharCode(97 + m) + base
+        }
+        return (retval || 'w') + (1 + m)
     }
 
     fullPathFromHash(hash) {
@@ -674,8 +1051,8 @@ class GG {
         return match[2] + '/' + match[1] + '/' + hash
     }
 
-    urlFromUrl(url, base) {
-        return url.replace('https://', 'https://' + this.subdomainFromUrl(url, base) + '.')
+    urlFromUrl(url, base, dir) {
+        return url.replace('https://', 'https://' + this.subdomainFromUrl(url, base, dir) + '.')
     }
 
     urlFromHash(image, dir, ext) {
@@ -686,9 +1063,10 @@ class GG {
         if (dir == null) dir = 'images'
         if (dir.includes('small')) {
             return this.urlFromUrl('https://' + this.source.baseDomain + '/' + dir +
-                '/' + this.realFullPathFromHash(image.hash) + '.' + ext, 'tn')
+                '/' + this.realFullPathFromHash(image.hash) + '.' + ext, 'tn', dir)
         }
+        const pathDir = (dir === 'webp' || dir === 'avif') ? '' : (dir + '/')
         return this.urlFromUrl('https://' + this.source.baseDomain + '/' +
-            this.fullPathFromHash(image.hash) + '.' + ext, 'w')
+            pathDir + this.fullPathFromHash(image.hash) + '.' + ext, null, dir)
     }
 }
